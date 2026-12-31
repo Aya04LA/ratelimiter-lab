@@ -2,8 +2,6 @@
 
 ![CI](https://github.com/Aya04LA/ratelimiter-lab/actions/workflows/ci.yml/badge.svg)
 
-**Live demo → https://ratelimiter-lab.vercel.app**
-
 A rate limiter stops one client from sending too many requests. This one implements the four classic algorithms on top of Redis, with a live page that sends the same traffic to all four, so you can watch where they disagree.
 
 ![The Boundary attack: ten requests just before a window ends and ten just after. Fixed window lets all 20 through although the limit is 10; the other three hold](docs/boundary-attack.gif)
@@ -79,7 +77,7 @@ Try **Boundary attack** on the demo: it sends `limit` requests just before a win
 
 ## Protecting the public demo
 
-Who limits the limiter? The live demo is open to everyone and its Redis plan has a monthly quota, so:
+Who limits the limiter? Once online, the demo is open to everyone, and a free Redis plan has a monthly quota, so:
 
 - each address, and everybody together, has an hourly number of checks (`GUARD_PER_IP`, `GUARD_TOTAL`). They are counted in the app's memory, so a refusal costs no Redis command. Each instance counts for itself: this slows abuse down, it doesn't make it impossible;
 - the address comes from a header that the platform sets, never from one the visitor can write. In the Docker stack, nginx replaces `X-Forwarded-For` for the same reason;
@@ -136,7 +134,7 @@ REDIS_TEST_URL=redis://localhost:6379 pytest  # against a real Redis (deletes it
 ruff check . && ruff format --check .
 ```
 
-**Deploy (free, no card):** import the repo on [Vercel](https://vercel.com/new), then add **Upstash for Redis** from the project's *Storage* tab. That sets `REDIS_URL`/`KV_URL` automatically, and every push to `main` redeploys. `api/index.py` exposes the FastAPI app as a serverless function. Because each request may hit a fresh function instance, Redis is required there: the in-memory backend would give every instance its own counters. Upstash's free tier has a monthly command quota, so run the k6 test against the Docker stack, not the live demo. If the quota runs out, checks fail open and the page says so.
+**Deploy (free, no card):** import the repo on [Vercel](https://vercel.com/new), then add **Upstash for Redis** from the project's *Storage* tab. That sets `REDIS_URL`/`KV_URL` automatically, and every push to `main` redeploys. `api/index.py` exposes the FastAPI app as a serverless function. Because each request may hit a fresh function instance, Redis is required there: the in-memory backend would give every instance its own counters. Upstash's free tier has a monthly command quota, so run the k6 test against the Docker stack, not the deployed demo. If the quota runs out, checks fail open and the page says so.
 
 **Alternatives:** `render.yaml` is a Render Blueprint (web service + Key Value). The Dockerfile runs anywhere that runs containers. Behind a proxy, set `FORWARDED_ALLOW_IPS` to the proxy's address, or every visitor will look like the same one.
 

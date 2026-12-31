@@ -175,11 +175,6 @@ def create_app(
     async def index() -> FileResponse:
         return FileResponse(STATIC_DIR / "index.html")
 
-    @app.get("/preview.png", include_in_schema=False)
-    async def preview() -> FileResponse:
-        """The picture shown when the link is shared."""
-        return FileResponse(STATIC_DIR / "preview.png")
-
     @app.get("/health/live")
     async def live() -> dict:
         """Is this process up? For restarts and load balancers: Redis plays no part."""
