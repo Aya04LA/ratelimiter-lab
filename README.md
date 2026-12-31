@@ -89,14 +89,24 @@ Who limits the limiter? Once online, the demo is open to everyone, and a free Re
 
 [`loadtest/k6.js`](loadtest/k6.js) against the Docker stack: it climbs to 2,000 requests/s from 500 clients, stays there for a minute, and spreads them over the four algorithms.
 
-| Metric | Result |
-|---|---|
-| Highest rate | 2,000 req/s, held for 1 minute (the most the test asks for, not a measured maximum) |
-| Latency, median / p95 / p99 | 1.2 ms / 8.7 ms / 55 ms |
-| Errors | 0 of 218,973 requests |
-| Hardware | One GitHub Actions runner (4 vCPUs of an AMD EPYC 9V45, 15 GB), shared by k6, nginx, 3 app instances and Redis |
+Six runs on GitHub Actions machines (31 December 2026). Each has 4 vCPUs, shared by k6, nginx, 3 app instances and Redis:
 
-Measured on 31 December 2026. To repeat it, run the *Load test* workflow, or `docker compose up --build --detach --wait` and then `k6 run loadtest/k6.js`.
+| | Fastest run | Slowest run |
+|---|---|---|
+| Processor | Intel Xeon 6975P-C | AMD EPYC 7763 |
+| Median latency | 0.7 ms | 1.4 ms |
+| p95 | 1.5 ms | 31 ms |
+| p99 | 4.3 ms | 182 ms |
+| Failed or unchecked requests | 0 of 218,999 | 0 of 217,477 |
+
+The other four were in between, without errors either. The slowest machine is at its limit: it missed the p99 goal of 100 ms, and k6 fell 0.7% short of the requests it wanted to send. 2,000 requests/s is all this test asks for, so it doesn't show the maximum of the faster ones.
+
+Repeating the test paid off: a single good run had hidden two problems.
+
+- On a slow machine, the first version was overloaded. Median latency was 148 ms, and 2% of the requests failed open. Logging every request and a convenient but slow middleware were part of the cost; both are gone.
+- The app closed idle connections after 5 s while nginx kept using them for 60 s, which cost 1.3% of the requests in one run. The app now waits longer than nginx.
+
+To repeat it, start the *Load test* workflow, or run `docker compose up --build --detach --wait` and then `k6 run loadtest/k6.js`.
 
 ## Scaling it further
 
