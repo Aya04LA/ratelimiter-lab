@@ -5,3 +5,4 @@ deploy
 Dockerfile
 docker-compose.yml
 render.yaml
+docs

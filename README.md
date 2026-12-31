@@ -4,21 +4,23 @@
 
 **Live demo → https://ratelimiter-lab.vercel.app**
 
-A distributed rate limiter implementing the four classic algorithms on top of Redis, with a live page that fires identical traffic at all four side by side so you can watch where they disagree.
+A rate limiter stops one client from sending too many requests. This one implements the four classic algorithms on top of Redis, with a live page that sends the same traffic to all four, so you can watch where they disagree.
 
-<!-- Add a screenshot or GIF of the boundary attack here: docs/demo.gif -->
+![The Boundary attack: ten requests just before a window ends and ten just after. Fixed window lets all 20 through although the limit is 10; the other three hold](docs/boundary-attack.gif)
+
+*The Boundary attack: 10 requests just before a window ends, 10 more just after. Fixed window lets all 20 through.*
 
 ## What it shows
 
 | | |
 |---|---|
-| **Correctness under concurrency** | Every check is one atomic Redis Lua script, so there are no read-modify-write races, even across many app instances. |
-| **Horizontal scalability** | The app is stateless. `docker compose up` runs 3 instances behind nginx sharing one Redis, and the limits stay global. |
+| **Correctness under concurrency** | Every check is one atomic Redis Lua script, so there are no read-modify-write races. Tests send 500 requests at once, more than there are Redis connections, and exactly 10 get through. |
+| **Horizontal scalability** | The app is stateless. `docker compose up` runs 3 instances behind nginx sharing one Redis, and the limits stay global. CI starts that stack and checks it. |
 | **Algorithm tradeoffs** | The "Boundary attack" button shows fixed window letting through **2x the limit** while sliding log holds exactly. |
-| **Failure handling** | If Redis goes down the API fails open (configurable), times out after 500ms, and `/health` reports `degraded`. |
-| **API design** | Standard `RateLimit-*` + `Retry-After` headers, plus a `/v1/check` endpoint so other services can use it. |
-| **Interface craft** | Spring-driven, interruptible motion; feedback on press with no tap delay; a translucent floating toolbar; honours reduced-motion, reduced-transparency and high-contrast settings. No frameworks, one HTML file. |
-| **Testing** | 74 tests. Every algorithm test runs against both backends, proving the Python and Lua versions decide identically. CI runs them against a real Redis. |
+| **Failure handling** | If Redis goes down the API fails open (configurable). If Redis hangs, a request gives up after about 500 ms. |
+| **API design** | `RateLimit-*` and `Retry-After` headers, plus a `/v1/check` endpoint so other services can use it. |
+| **Interface** | One HTML file, no framework. Works on phones, by keyboard and with a screen reader's announcements; honours reduced-motion, reduced-transparency and high-contrast settings. |
+| **Testing** | The algorithm tests run on both backends, then random traffic with misbehaving clocks compares the two. CI uses a real Redis. |
 
 ## Architecture
 
@@ -44,7 +46,7 @@ app/
 └── static/index.html        the visual demo (vanilla JS + canvas)
 ```
 
-**The split that makes this testable:** algorithms compute everything time-dependent (window boundaries, weights, refill rates) and pass `now` in. Backends only do the read-check-write step that must be atomic. With an injected clock, the tests control time exactly: no `sleep()`, no flakiness, and the whole suite runs in about 1.5 seconds.
+**The split that makes this testable:** algorithms compute everything time-dependent (window boundaries, weights, refill rates) and pass `now` in. Backends only do the read-check-write step that must be atomic. With an injected clock, the tests control time exactly: no `sleep()`, and the whole suite runs in a few seconds.
 
 ## The algorithms
 
@@ -52,37 +54,51 @@ app/
 |---|---|---|---|---|
 | **Fixed window** | O(1): one counter | Up to **2x** at window edges | Edge bursts | Simple quotas |
 | **Sliding log** | O(limit): a timestamp per request | Exact | None | Low limits where precision matters |
-| **Sliding window counter** | O(1): two counters | ~Exact (assumes even spread in the previous window) | Smoothed | Cloudflare's approach |
-| **Token bucket** | O(1): tokens + timestamp | Exact average rate | Up to capacity, by design | AWS API Gateway, Stripe |
+| **Sliding window counter** | O(1): two counters | Close (assumes even spread in the previous window) | Smoothed | [Cloudflare](https://blog.cloudflare.com/counting-things-a-lot-of-different-things/) |
+| **Token bucket** | O(1): tokens + timestamp | Exact average rate | Up to capacity, by design | [AWS API Gateway](https://docs.aws.amazon.com/apigateway/latest/developerguide/api-gateway-request-throttling.html), [Stripe](https://stripe.com/blog/rate-limiters) |
 
-Try **Boundary attack** on the demo: it sends `limit` requests just before a window boundary and `limit` more just after. Fixed window accepts all of them. Both sliding algorithms reject the second burst. Token bucket allows a few extra because tokens refilled in the meantime, which is the correct behavior for a limiter that enforces an *average* rate.
+Try **Boundary attack** on the demo: it sends `limit` requests just before a window boundary and `limit` more just after. Fixed window accepts all of them. Sliding log rejects the whole second burst, and the sliding window counter nearly always does. Token bucket allows a few extra, because tokens were refilled in the meantime: it enforces an *average* rate. A client that drains the bucket and then uses every refill can get almost 2x the limit into one window.
 
 ## Design decisions & tradeoffs
 
 **Lua scripts instead of `MULTI`/`WATCH`.** Optimistic transactions retry under contention, which is exactly when a rate limiter is busiest. A script runs atomically on the server with no retries and in one round trip.
 
-**Time comes from the app, not Redis.** Passing `now` in makes the logic deterministic and testable. The cost: app servers' clocks must agree (NTP keeps them within milliseconds, which is negligible against windows measured in seconds). The alternative is `redis.call('TIME')` inside the scripts, which removes clock-skew concerns but makes the scripts non-deterministic.
+**Time comes from the app, not Redis.** Passing `now` in keeps the algorithms testable with a fake clock. The cost is that servers' clocks disagree a little, and that requests overtake each other on the way to Redis. So the scripts never move a stored time backwards. The first version did: a token bucket then refilled the same interval twice, and with clocks 0.1 s apart, a client allowed 19 requests got up to 116. The alternative is `redis.call('TIME')` inside the scripts: one clock for everybody, but harder to test.
 
-**Floats cross the Lua boundary as `%.17g` strings.** Lua numbers returned to Redis are truncated to integers. Formatting with 17 significant digits round-trips IEEE doubles exactly, which is why the memory and Redis backends agree bit for bit.
+**A full connection pool must wait, not fail.** redis-py's default async pool raises an error beyond 100 connections. That looked like an outage, so the limiter failed open during exactly the kind of burst it exists for. It now waits for a free connection, for up to 500 ms.
 
-**Cluster-ready keys.** Keys look like `rl:swc:{client}:1712345670000`. The `{client}` hash tag puts all of a client's keys on one Redis Cluster shard, which the sliding window counter needs because its script reads two keys at once.
+**Floats cross the Lua boundary as `%.17g` strings.** Redis truncates the numbers a script returns to integers. 17 significant digits bring a double back unchanged.
+
+**Cluster-ready keys.** Keys look like `rl:swc:{client}:171234567`, ending in the window's number. The `{client}` hash tag puts all of a client's keys on one Redis Cluster shard, which the sliding window counter needs because its script reads two keys at once.
 
 **Fail open by default.** For most APIs, briefly not rate-limiting is better than a full outage caused by the limiter. Set `FAIL_OPEN=false` for cases like login-attempt limits, where failing closed is safer.
 
-**Every key has a TTL.** Idle clients cost nothing. Keys expire after one or two windows, and Redis runs with `allkeys-lru` as a backstop.
+**Every key has a TTL.** Idle clients cost nothing. Keys expire after one or two windows. The Docker stack also sets `allkeys-lru`: if Redis fills up, it forgets the clients seen longest ago, whose limits then start again.
 
 **Denied requests don't consume quota.** Every script checks before it increments, so a client hammering a 429 doesn't push its own reset time further out.
 
+## Protecting the public demo
+
+Who limits the limiter? The live demo is open to everyone and its Redis plan has a monthly quota, so:
+
+- each address, and everybody together, has an hourly number of checks (`GUARD_PER_IP`, `GUARD_TOTAL`). They are counted in the app's memory, so a refusal costs no Redis command. Each instance counts for itself: this slows abuse down, it doesn't make it impossible;
+- the address comes from a header that the platform sets, never from one the visitor can write. In the Docker stack, nginx replaces `X-Forwarded-For` for the same reason;
+- `/v1/check` accepts limits up to 1,000 and windows up to an hour, because a sliding log stores about 130 bytes per request;
+- the page stops sending when its tab is hidden, and after a minute of steady traffic;
+- Redis gets a hash of the address, never the address, and forgets it within seconds.
+
 ## Performance
 
-Run with `k6 run loadtest/k6.js` against the 3-instance compose stack (ramps to 2,000 req/s across 500 clients).
+[`loadtest/k6.js`](loadtest/k6.js) against the Docker stack: it climbs to 2,000 requests/s from 500 clients, stays there for a minute, and spreads them over the four algorithms.
 
 | Metric | Result |
 |---|---|
-| Peak throughput | _fill in_ req/s |
-| p50 / p95 / p99 latency | _fill in_ |
-| Error rate (5xx) | _fill in_ |
-| Hardware | _fill in_ |
+| Highest rate | 2,000 req/s, held for 1 minute (the most the test asks for, not a measured maximum) |
+| Latency, median / p95 / p99 | 1.2 ms / 8.7 ms / 55 ms |
+| Errors | 0 of 218,973 requests |
+| Hardware | One GitHub Actions runner (4 vCPUs of an AMD EPYC 9V45, 15 GB), shared by k6, nginx, 3 app instances and Redis |
+
+Measured on 31 December 2026. To repeat it, run the *Load test* workflow, or `docker compose up --build --detach --wait` and then `k6 run loadtest/k6.js`.
 
 ## Scaling it further
 
@@ -115,13 +131,14 @@ docker compose up --build
 **Tests:**
 
 ```bash
-pytest                                      # memory + fakeredis
-REDIS_TEST_URL=redis://localhost:6379 pytest  # against a real Redis
+pytest                                        # memory + fakeredis
+REDIS_TEST_URL=redis://localhost:6379 pytest  # against a real Redis (deletes its rl:* keys)
+ruff check . && ruff format --check .
 ```
 
-**Deploy (free, no card):** import the repo on [Vercel](https://vercel.com/new), then add **Upstash for Redis** from the project's *Storage* tab. That sets `REDIS_URL`/`KV_URL` automatically, and every push to `main` redeploys. `api/index.py` exposes the FastAPI app as a serverless function. Because each request may hit a fresh function instance, Redis is required there: the in-memory backend would give every instance its own counters. Upstash's free tier has a monthly command quota, so run the k6 test against the Docker stack, not the live demo.
+**Deploy (free, no card):** import the repo on [Vercel](https://vercel.com/new), then add **Upstash for Redis** from the project's *Storage* tab. That sets `REDIS_URL`/`KV_URL` automatically, and every push to `main` redeploys. `api/index.py` exposes the FastAPI app as a serverless function. Because each request may hit a fresh function instance, Redis is required there: the in-memory backend would give every instance its own counters. Upstash's free tier has a monthly command quota, so run the k6 test against the Docker stack, not the live demo. If the quota runs out, checks fail open and the page says so.
 
-**Alternatives:** `render.yaml` is a Render Blueprint (web service + Key Value). The Dockerfile runs anywhere that runs containers.
+**Alternatives:** `render.yaml` is a Render Blueprint (web service + Key Value). The Dockerfile runs anywhere that runs containers. Behind a proxy, set `FORWARDED_ALLOW_IPS` to the proxy's address, or every visitor will look like the same one.
 
 ## API
 
@@ -130,7 +147,10 @@ REDIS_TEST_URL=redis://localhost:6379 pytest  # against a real Redis
 | `GET /api/demo/{algorithm}` | Sample endpoint protected by the default rule. 200 or 429. |
 | `POST /v1/check` | `{key, algorithm, limit, window}` → `{allowed, remaining, retry_after, ...}` |
 | `GET /api/algorithms` | Algorithm metadata + server time |
-| `GET /health` | Backend connectivity |
+| `GET /health` | Is Redis reachable? 503 if not |
+| `GET /health/live` | Is the app up? For restarts and load balancers: during a Redis outage the app still answers |
 | `GET /docs` | Interactive OpenAPI docs |
 
-Configuration via environment: `REDIS_URL` (empty means in-memory), `DEFAULT_LIMIT` (10), `DEFAULT_WINDOW` (10 seconds), `FAIL_OPEN` (true).
+Configuration via environment: `REDIS_URL` (empty means in-memory), `DEFAULT_LIMIT` (10), `DEFAULT_WINDOW` (10 seconds), `FAIL_OPEN` (true), `CLIENT_IP_HEADER` (none), `GUARD_PER_IP` and `GUARD_TOTAL` (checks per hour, 0 = no limit).
+
+The headers are the separate ones of the early [IETF drafts](https://datatracker.ietf.org/doc/draft-ietf-httpapi-ratelimit-headers/), which many clients know. Later drafts merge them into `RateLimit` and `RateLimit-Policy`.
