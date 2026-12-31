@@ -1,4 +1,4 @@
-"""Vercel entrypoint: every route is rewritten here (see vercel.json)."""
+"""Vercel starts here (`tool.vercel.entrypoint` in pyproject.toml)."""
 
 import os
 
