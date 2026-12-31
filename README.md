@@ -154,3 +154,7 @@ ruff check . && ruff format --check .
 Configuration via environment: `REDIS_URL` (empty means in-memory), `DEFAULT_LIMIT` (10), `DEFAULT_WINDOW` (10 seconds), `FAIL_OPEN` (true), `CLIENT_IP_HEADER` (none), `GUARD_PER_IP` and `GUARD_TOTAL` (checks per hour, 0 = no limit).
 
 The headers are the separate ones of the early [IETF drafts](https://datatracker.ietf.org/doc/draft-ietf-httpapi-ratelimit-headers/), which many clients know. Later drafts merge them into `RateLimit` and `RateLimit-Policy`.
+
+## Licence
+
+[MIT](LICENSE)
