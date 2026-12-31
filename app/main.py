@@ -14,6 +14,8 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field, field_validator
+from starlette.datastructures import MutableHeaders
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from .config import Settings
 from .limiter import (
@@ -48,6 +50,24 @@ class CheckRequest(BaseModel):
         if v not in ALGORITHMS:
             raise ValueError(f"must be one of {sorted(ALGORITHMS)}")
         return v
+
+
+class ServedBy:
+    """Lets the demo (and you) see which instance behind the load balancer answered.
+
+    Plain ASGI: `@app.middleware("http")` is shorter, but costs more on every request.
+    """
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        async def send_named(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                MutableHeaders(scope=message)["X-Served-By"] = INSTANCE
+            await send(message)
+
+        await self.app(scope, receive, send_named if scope["type"] == "http" else send)
 
 
 class Guard:
@@ -146,12 +166,7 @@ def create_app(
         lifespan=lifespan,
     )
 
-    @app.middleware("http")
-    async def served_by(request: Request, call_next):
-        # Lets the demo (and you) see which instance behind the load balancer answered.
-        response = await call_next(request)
-        response.headers["X-Served-By"] = INSTANCE
-        return response
+    app.add_middleware(ServedBy)
 
     @app.exception_handler(RequestValidationError)
     async def invalid(request: Request, e: RequestValidationError) -> JSONResponse:

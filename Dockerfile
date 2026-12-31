@@ -15,4 +15,5 @@ USER appuser
 EXPOSE 8000
 # Behind a load balancer, set FORWARDED_ALLOW_IPS to its address so that uvicorn takes the
 # client's address from X-Forwarded-For. By default nobody is trusted to send that header.
-CMD ["sh", "-c", "exec uvicorn app.main:app --host 0.0.0.0 --port ${PORT}"]
+# No access log: it costs time on every request, and it would keep visitors' addresses.
+CMD ["sh", "-c", "exec uvicorn app.main:app --host 0.0.0.0 --port ${PORT} --no-access-log"]

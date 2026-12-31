@@ -1,10 +1,9 @@
-# The numbers in the README come from here. Runs by hand, or when the load test changes.
+# The numbers in the README come from here. Started by hand. Three machines, because
+# GitHub's differ a lot and one lucky or unlucky run says little.
 name: Load test
 
 on:
   workflow_dispatch:
-  push:
-    paths: ["loadtest/**", ".github/workflows/loadtest.yml"]
 
 permissions:
   contents: read
@@ -12,6 +11,10 @@ permissions:
 jobs:
   k6:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [1, 2, 3]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - run: docker compose up --build --detach --wait --wait-timeout 120
