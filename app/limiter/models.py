@@ -1,4 +1,8 @@
+import math
 from dataclasses import dataclass
+
+# Redis expires keys to the millisecond, so windows much shorter than this mean little.
+MIN_WINDOW = 0.1
 
 
 class BackendUnavailable(Exception):
@@ -15,8 +19,8 @@ class Rule:
     def __post_init__(self) -> None:
         if self.limit < 1:
             raise ValueError("limit must be >= 1")
-        if self.window <= 0:
-            raise ValueError("window must be > 0")
+        if not (math.isfinite(self.window) and self.window >= MIN_WINDOW):
+            raise ValueError(f"window must be a finite number of seconds, at least {MIN_WINDOW}")
 
 
 @dataclass(frozen=True)

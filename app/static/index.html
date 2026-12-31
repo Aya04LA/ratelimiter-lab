@@ -5,14 +5,20 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Rate Limiter Lab</title>
 <meta name="description" content="Four rate-limiting algorithms, one Redis, side by side. Send traffic and watch each one decide.">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Rate Limiter Lab">
+<meta property="og:description" content="Four ways to stop a client sending too many requests, side by side. One of them lets twice the limit through.">
+<meta property="og:url" content="https://ratelimiter-lab.vercel.app/">
+<meta property="og:image" content="https://ratelimiter-lab.vercel.app/preview.png">
+<meta name="twitter:card" content="summary_large_image">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%230071e3'/><path d='M7 22h4V12H7zm7 0h4V8h-4zm7 0h4v-6h-4z' fill='white'/></svg>">
 <style>
   /* ---------- Tokens ---------- */
   :root {
     --bg: #f5f5f7; --surface: #ffffff; --fill: rgba(118, 118, 128, 0.12); --fill-strong: rgba(118, 118, 128, 0.2);
-    --text: #1d1d1f; --muted: #6e6e73; --hair: rgba(0, 0, 0, 0.08); --grid: rgba(0, 0, 0, 0.06);
-    --accent: #0071e3; --btn: #0071e3; --btn-text: #ffffff;
-    --ok: #248a3d; --bad: #d70015; --warn: #b25000; --bad-tint: rgba(215, 0, 21, 0.08);
+    --text: #1d1d1f; --muted: #5c5c61; --hair: rgba(0, 0, 0, 0.08); --grid: rgba(0, 0, 0, 0.06);
+    --accent: #0062c4; --btn: #0071e3; --btn-text: #ffffff;
+    --ok: #248a3d; --bad: #d70015; --warn: #a04800; --bad-tint: rgba(215, 0, 21, 0.08);
     --material: rgba(255, 255, 255, 0.72); --material-edge: rgba(255, 255, 255, 0.6);
     --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.04);
     --shadow-md: 0 1px 2px rgba(0, 0, 0, 0.04), 0 6px 20px rgba(0, 0, 0, 0.05);
@@ -23,9 +29,9 @@
   @media (prefers-color-scheme: dark) {
     :root:not([data-theme="light"]) {
       --bg: #000000; --surface: #1c1c1e; --fill: rgba(118, 118, 128, 0.24); --fill-strong: rgba(118, 118, 128, 0.36);
-      --text: #f5f5f7; --muted: #98989d; --hair: rgba(255, 255, 255, 0.1); --grid: rgba(255, 255, 255, 0.07);
+      --text: #f5f5f7; --muted: #a1a1a6; --hair: rgba(255, 255, 255, 0.1); --grid: rgba(255, 255, 255, 0.07);
       --accent: #2997ff; --btn: #0071e3; --btn-text: #ffffff;
-      --ok: #30d158; --bad: #ff453a; --warn: #ffa60a; --bad-tint: rgba(255, 69, 58, 0.14);
+      --ok: #30d158; --bad: #ff6961; --warn: #ffa60a; --bad-tint: rgba(255, 69, 58, 0.14);
       --material: rgba(30, 30, 32, 0.72); --material-edge: rgba(255, 255, 255, 0.08);
       --shadow-sm: none; --shadow-md: 0 0 0 1px var(--hair); --shadow-lift: 0 0 0 1px var(--hair), 0 12px 32px rgba(0, 0, 0, 0.5);
       color-scheme: dark;
@@ -33,9 +39,9 @@
   }
   :root[data-theme="dark"] {
     --bg: #000000; --surface: #1c1c1e; --fill: rgba(118, 118, 128, 0.24); --fill-strong: rgba(118, 118, 128, 0.36);
-    --text: #f5f5f7; --muted: #98989d; --hair: rgba(255, 255, 255, 0.1); --grid: rgba(255, 255, 255, 0.07);
+    --text: #f5f5f7; --muted: #a1a1a6; --hair: rgba(255, 255, 255, 0.1); --grid: rgba(255, 255, 255, 0.07);
     --accent: #2997ff; --btn: #0071e3; --btn-text: #ffffff;
-    --ok: #30d158; --bad: #ff453a; --warn: #ffa60a; --bad-tint: rgba(255, 69, 58, 0.14);
+    --ok: #30d158; --bad: #ff6961; --warn: #ffa60a; --bad-tint: rgba(255, 69, 58, 0.14);
     --material: rgba(30, 30, 32, 0.72); --material-edge: rgba(255, 255, 255, 0.08);
     --shadow-sm: none; --shadow-md: 0 0 0 1px var(--hair); --shadow-lift: 0 0 0 1px var(--hair), 0 12px 32px rgba(0, 0, 0, 0.5);
     color-scheme: dark;
@@ -80,7 +86,7 @@
   /* Floating translucent toolbar: content scrolls underneath it. */
   .sentinel { height: 1px; margin-bottom: -1px; }
   .toolbar {
-    position: sticky; top: 0.75rem; z-index: 10;
+    z-index: 10;
     display: flex; flex-wrap: wrap; align-items: center; gap: 0.625rem;
     padding: 0.625rem; border-radius: 1.375rem;
     background: var(--material);
@@ -88,6 +94,8 @@
     box-shadow: inset 0 1px 0 var(--material-edge), var(--shadow-md);
     transition: box-shadow 250ms ease;
   }
+  /* Only where it leaves room for the results */
+  @media (min-width: 52rem) and (min-height: 40rem) { .toolbar { position: sticky; top: 0.75rem; } }
   /* Scroll edge effect: lift the bar only once it actually floats over content. */
   .toolbar.stuck { box-shadow: inset 0 1px 0 var(--material-edge), var(--shadow-lift); }
   .toolbar .group { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
@@ -106,7 +114,7 @@
   button:focus-visible { outline: 3px solid color-mix(in srgb, var(--accent) 55%, transparent); outline-offset: 2px; }
   button.primary { background: var(--btn); color: var(--btn-text); font-weight: 600; }
   @media (hover: hover) { button.primary:hover { background: color-mix(in srgb, var(--btn) 88%, black); } }
-  button:disabled { opacity: 0.45; cursor: default; transform: none; }
+  button:disabled, button[aria-disabled="true"] { opacity: 0.45; cursor: default; transform: none; }
 
   /* Segmented control with a spring-driven thumb */
   .seg { position: relative; display: inline-flex; padding: 2px; border-radius: 999px; background: var(--fill); }
@@ -116,7 +124,7 @@
     will-change: transform, width;
   }
   .seg button {
-    position: relative; z-index: 1; background: transparent; min-height: 2rem; padding: 0.375rem 0.75rem;
+    position: relative; z-index: 1; background: transparent; min-height: 2.25rem; padding: 0.375rem 0.75rem;
     font-size: 0.8125rem; font-weight: 500; color: var(--muted); font-variant-numeric: tabular-nums;
   }
   .seg button[aria-checked="true"] { color: var(--text); font-weight: 600; }
@@ -130,6 +138,19 @@
   #status.warn { color: var(--warn); } #status.warn::before { background: var(--warn); }
   #status:empty { display: none; }
 
+  /* ---------- What the attack showed ---------- */
+  .result { margin-top: 1rem; }
+  .result h2 { margin-bottom: 0.25rem; }
+  .result ol { list-style: none; margin: 1rem 0 0; padding: 0; display: grid; gap: 0.75rem; }
+  .result li { display: grid; grid-template-columns: 11.5rem minmax(0, 1fr) 2rem; gap: 0 0.75rem; align-items: center; }
+  .result .track { position: relative; height: 0.75rem; border-radius: 4px; background: var(--fill); }
+  .result .track i { display: block; height: 100%; border-radius: 4px; background: var(--ok); }
+  .result .over .track i { background: var(--bad); } .result .expected .track i { background: var(--warn); }
+  .result .track::after { content: ""; position: absolute; left: 50%; top: -0.25rem; bottom: -0.25rem; border-left: 2px dashed var(--muted); }
+  .result .n { font-weight: 600; font-variant-numeric: tabular-nums; text-align: right; }
+  .result .why { grid-column: 1 / -1; }
+  @media (max-width: 32rem) { .result li { grid-template-columns: minmax(0, 1fr) 2rem; } .result .name { grid-column: 1 / -1; } }
+
   /* ---------- Lanes ---------- */
   .lanes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; margin-top: 1rem; }
   @media (max-width: 52rem) { .lanes { grid-template-columns: 1fr; } }
@@ -140,6 +161,7 @@
   .stat .k { font-size: 0.6875rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .stat .v { font-size: 1.375rem; line-height: 1.25; font-weight: 600; letter-spacing: -0.012em; font-variant-numeric: tabular-nums; }
   .v.ok { color: var(--ok); } .v.bad { color: var(--bad); }
+  .v.warn { color: var(--warn); }
   .stat.over { background: var(--bad-tint); }
   .meter { display: flex; gap: 3px; margin-bottom: 0.875rem; }
   .meter i { flex: 1; height: 0.3125rem; border-radius: 3px; background: var(--fill); transition: background-color 150ms ease-out; }
@@ -149,11 +171,12 @@
 
   .legend { display: flex; flex-wrap: wrap; gap: 0.5rem 1.25rem; margin-top: 1rem; }
   .legend span::before { content: ""; display: inline-block; width: 0.625rem; height: 0.625rem; border-radius: 3px; margin-right: 0.4rem; vertical-align: -1px; background: var(--c); }
+  .legend .plain::before { display: none; }
   .legend .line::before { width: 0; height: 0.75rem; border-left: 2px dashed var(--muted); background: none; border-radius: 0; }
 
   /* ---------- How it works ---------- */
   section.how { margin-top: 3.5rem; display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: 1rem; }
-  @media (max-width: 52rem) { section.how { grid-template-columns: 1fr; } }
+  @media (max-width: 52rem) { section.how { grid-template-columns: minmax(0, 1fr); } }
   .how ul { padding-left: 1.1rem; margin: 1rem 0 0; color: var(--muted); font-size: 0.9375rem; }
   .how li { margin-bottom: 0.5rem; }
   .how li b { color: var(--text); font-weight: 600; }
@@ -187,48 +210,59 @@
 <body>
 <main>
   <h1>Rate Limiter Lab</h1>
-  <p class="lede">Four rate-limiting algorithms behind one Redis, side by side. Every button sends the same traffic to all four, so you can watch where they agree and where they don't.</p>
+  <p class="lede">A rate limiter stops one client from sending too many requests. There are four classic ways to count them, and one lets <b>twice the limit</b> through. Every button here sends the same traffic to all four.</p>
 
-  <div class="chips" aria-live="polite">
+  <div class="chips">
     <span class="chip"><span class="dot" id="health-dot"></span>Backend <b id="backend">…</b></span>
-    <span class="chip">Rule <b id="rule">…</b></span>
+    <span class="chip">Limit <b id="rule">…</b></span>
     <span class="chip">Instances seen <b id="instances">0</b></span>
     <span class="chip">Median latency <b id="latency">–</b></span>
   </div>
 
   <div class="sentinel" aria-hidden="true"></div>
-  <div class="toolbar" role="toolbar" aria-label="Traffic controls">
+  <div class="toolbar" role="group" aria-label="Traffic controls">
     <div class="group">
-      <button class="primary" data-burst="1">Send 1</button>
-      <button data-burst="10">Burst ×10</button>
-      <button data-burst="30">Burst ×30</button>
+      <button class="primary" id="boundary" aria-describedby="boundary-desc" disabled>Boundary attack</button>
+      <span class="vh" id="boundary-desc">Sends a full burst just before a window boundary and another just after. Takes up to 20 seconds.</span>
+    </div>
+    <div class="group">
+      <button data-burst="1" disabled>Send 1</button>
+      <button data-burst="10" disabled>Burst ×10</button>
+      <button data-burst="30" disabled>Burst ×30</button>
     </div>
     <div class="group">
       <span class="label" id="steady-label">Steady</span>
       <div class="seg" id="stream" role="radiogroup" aria-labelledby="steady-label">
         <span class="thumb" aria-hidden="true"></span>
-        <button role="radio" aria-checked="true" data-rps="0">Off</button>
-        <button role="radio" aria-checked="false" data-rps="1" tabindex="-1">1/s</button>
-        <button role="radio" aria-checked="false" data-rps="2" tabindex="-1">2/s</button>
-        <button role="radio" aria-checked="false" data-rps="5" tabindex="-1">5/s</button>
+        <button role="radio" aria-checked="true" data-rps="0" disabled>Off</button>
+        <button role="radio" aria-checked="false" data-rps="1" tabindex="-1" disabled>1/s</button>
+        <button role="radio" aria-checked="false" data-rps="2" tabindex="-1" disabled>2/s</button>
+        <button role="radio" aria-checked="false" data-rps="5" tabindex="-1" disabled>5/s</button>
       </div>
     </div>
     <div class="group">
-      <button id="boundary" aria-describedby="boundary-desc">Boundary attack</button>
-      <button id="reset" aria-describedby="reset-desc">Reset</button>
-      <span class="vh" id="boundary-desc">Sends a full burst just before a window boundary and another just after.</span>
+      <button id="reset" aria-describedby="reset-desc" disabled>Reset</button>
       <span class="vh" id="reset-desc">Starts fresh with a new client id and empty buckets.</span>
+      <button id="retry" hidden>Try again</button>
     </div>
-    <span id="status" role="status"></span>
+    <span id="status">Connecting…</span>
   </div>
+  <p class="vh" role="status" id="announce"></p>
+
+  <section class="card result" id="result" aria-labelledby="result-title" hidden>
+    <h2 id="result-title"></h2>
+    <p class="small" id="result-note"></p>
+    <ol id="result-list"></ol>
+  </section>
 
   <div class="lanes" id="lanes"></div>
 
   <div class="legend small">
     <span style="--c: var(--ok)">Allowed (bar up)</span>
     <span style="--c: var(--bad)">Rejected, 429 (bar down)</span>
+    <span style="--c: var(--muted)">Let through unchecked (Redis down)</span>
     <span class="line">Window boundary</span>
-    <span>“Peak” is the most requests allowed in any one window. Red means it went over the limit.</span>
+    <span class="plain">“Peak” is the most requests allowed in any one window. Red means the limit was broken, orange that a few extra are expected.</span>
   </div>
 
   <section class="how">
@@ -254,7 +288,7 @@
         <li><b>Shared state, stateless app.</b> All counters live in Redis, so you can add app instances and the limit stays global. That's what “Instances seen” is counting.</li>
         <li><b>One atomic script per request.</b> Each check is a single Lua script, so concurrent requests can't race between reading a counter and writing it. It's also one network round trip.</li>
         <li><b>Fails open.</b> If Redis goes down, traffic passes through (configurable) rather than taking the whole API down with it.</li>
-        <li><b>Standard headers.</b> <code>RateLimit-Limit</code>, <code>RateLimit-Remaining</code>, <code>RateLimit-Reset</code> and <code>Retry-After</code> on every response.</li>
+        <li><b>Clients are told.</b> <code>RateLimit-Limit</code>, <code>RateLimit-Remaining</code> and <code>RateLimit-Reset</code> on every checked response, and <code>Retry-After</code> on a refusal.</li>
       </ul>
     </div>
     <div class="card">
@@ -275,6 +309,7 @@
     <a href="https://github.com/Aya04LA/ratelimiter-lab">Source on GitHub</a>
     <a href="/docs">API docs</a>
     <span>Built with FastAPI, Redis and Lua.</span>
+    <span>To tell visitors apart, your IP address is hashed and kept in Redis for a few seconds. No cookies, no tracking.</span>
   </footer>
 </main>
 
@@ -287,7 +322,8 @@
   const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
 
   let clientId = newId();
-  let limit = 10, windowSec = 10, offset = 0; // offset = server clock - local clock (seconds)
+  let limit = 10, windowSec = 10;
+  let clock = { offset: 0, rtt: Infinity, at: 0 }; // offset = server clock - local clock (seconds)
   const lanes = new Map();
   const instances = new Set();
   const latencies = [];
@@ -296,11 +332,28 @@
     const a = new Uint8Array(8); crypto.getRandomValues(a);
     return "tab-" + Array.from(a, (b) => b.toString(16).padStart(2, "0")).join("");
   }
-  const serverNow = () => Date.now() / 1000 + offset;
+  const localNow = () => performance.now() / 1000; // unlike Date.now(), never jumps
+  const serverNow = () => localNow() + clock.offset;
+  const sleep = (s) => new Promise((done) => setTimeout(done, Math.max(0, s * 1000)));
 
-  function setStatus(text, warn = false) {
-    const el = $("#status"); el.textContent = text; el.classList.toggle("warn", warn);
+  // The server read its clock somewhere between `sent` and `received`. Assuming the middle is
+  // wrong by at most half the round trip, so the fastest reply seen lately is the one to trust.
+  function syncClock(sent, received, serverTime) {
+    const rtt = received - sent;
+    if (rtt <= clock.rtt || received - clock.at > 60) {
+      clock = { offset: serverTime - (sent + received) / 2, rtt, at: received };
+    }
   }
+
+  let troubleSince = 0;
+  let trouble = ""; // what the status line is complaining about, until a good reply comes
+  function setStatus(text, problem = "") {
+    trouble = problem; troubleSince = localNow();
+    const el = $("#status"); el.textContent = text; el.classList.toggle("warn", !!problem);
+    if (problem) announce(text);
+  }
+  // For screen readers: only what matters, not every countdown step.
+  function announce(text) { if ($("#announce").textContent !== text) $("#announce").textContent = text; }
 
   // ---------- Springs ----------
   // Parameterised the way Apple does it: damping ratio + response (seconds).
@@ -358,15 +411,22 @@
     if (focus) btn.focus();
     placeThumb(btn, true);
     clearInterval(streamTimer);
-    const rps = +btn.dataset.rps;
-    if (rps) streamTimer = setInterval(() => fire(1), 1000 / rps);
+    const rps = +btn.dataset.rps, started = Date.now();
+    if (rps) streamTimer = setInterval(() => {
+      if (Date.now() - started > 60_000) { stopSteady(); setStatus("Steady traffic stopped after a minute"); }
+      else fire(1);
+    }, 1000 / rps);
   }
-  segButtons.forEach((b) => b.addEventListener("click", () => selectRate(b)));
+  const stopSteady = () => { if (streamTimer) selectRate(segButtons[0]); streamTimer = null; };
+  // Nobody is watching a hidden tab, and every request costs a Redis command.
+  document.addEventListener("visibilitychange", () => { if (document.hidden) stopSteady(); else pollHealth(); });
+  segButtons.forEach((b) => b.addEventListener("click", () => { if (!attack) selectRate(b); }));
   seg.addEventListener("keydown", (e) => {
     const i = segButtons.findIndex((b) => b.getAttribute("aria-checked") === "true");
     const d = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key];
     if (!d) return;
     e.preventDefault();
+    if (attack) return;
     selectRate(segButtons[(i + d + segButtons.length) % segButtons.length], { focus: true });
   });
   addEventListener("resize", () => placeThumb(segButtons.find((b) => b.getAttribute("aria-checked") === "true"), false));
@@ -377,18 +437,29 @@
   }).observe($(".sentinel"));
 
   // ---------- Data ----------
-  async function init() {
-    $("#origin").textContent = location.origin;
-    placeThumb(segButtons[0], false);
-    const t0 = Date.now();
-    const res = await fetch("/api/algorithms");
+  async function getInfo() {
+    const sent = localNow();
+    const res = await fetch("/api/algorithms", { cache: "no-store", signal: AbortSignal.timeout(15_000) });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const received = localNow();
     const info = await res.json();
-    const rtt = (Date.now() - t0) / 1000;
-    offset = info.server_time - (t0 / 1000 + rtt / 2);
-    limit = info.limit; windowSec = info.window;
-    $("#rule").textContent = `${limit} req / ${windowSec}s`;
-    $("#backend").textContent = info.backend;
+    syncClock(sent, received, info.server_time);
     noteInstance(res);
+    return info;
+  }
+  // The first request may have woken a sleeping server, so its timing says little: ask again.
+  async function resync() {
+    for (let i = 0; i < 3; i++) await getInfo();
+  }
+
+  async function init() {
+    $("#retry").hidden = true;
+    setStatus("Connecting…");
+    const info = await getInfo();
+    await resync();
+    limit = info.limit; windowSec = info.window;
+    $("#rule").textContent = `${limit} requests per ${windowSec} s`;
+    $("#backend").textContent = info.backend;
 
     const root = $("#lanes");
     for (const a of info.algorithms) {
@@ -408,14 +479,16 @@
         <div class="axis"><span>−${SPAN}s</span><span>now</span></div>`;
       root.appendChild(el);
       lanes.set(a.name, {
-        el, canvas: el.querySelector("canvas"), events: [], allowedTimes: [],
-        ok: 0, bad: 0, peak: 0, remaining: limit,
+        name: a.name, title: a.title, el, canvas: el.querySelector("canvas"), ...emptyLane(),
         showWindows: a.name === "fixed_window" || a.name === "sliding_window_counter",
       });
     }
-    pollHealth(); setInterval(pollHealth, 15000);
+    for (const b of document.querySelectorAll(".toolbar button")) b.disabled = false;
+    setStatus("");
+    pollHealth(); setInterval(() => { if (!document.hidden) pollHealth(); }, 60_000);
     requestAnimationFrame(draw);
   }
+  const emptyLane = () => ({ events: [], allowedTimes: [], ok: 0, bad: 0, peak: 0, remaining: limit });
 
   function noteInstance(res) {
     const who = res.headers.get("X-Served-By");
@@ -424,51 +497,75 @@
 
   async function pollHealth() {
     try {
-      const r = await fetch("/health"); const h = await r.json();
-      $("#health-dot").className = "dot " + (h.status === "ok" ? "ok" : "bad");
+      const r = await fetch("/health", { signal: AbortSignal.timeout(8000) }); const h = await r.json();
+      setHealth(h.status === "ok");
       noteInstance(r);
-    } catch { $("#health-dot").className = "dot bad"; }
+    } catch { setHealth(false); }
   }
 
+  const setHealth = (ok) => { $("#health-dot").className = "dot " + (ok ? "ok" : "bad"); };
+
+  // Sends one request. Resolves to { t, allowed }, or null if the limiter gave no answer.
   async function hit(name) {
-    const lane = lanes.get(name);
-    const start = performance.now();
+    const lane = lanes.get(name), id = clientId, sent = localNow();
     try {
-      const res = await fetch(`/api/demo/${name}`, { headers: { "X-Client-Id": clientId } });
-      const ms = performance.now() - start;
-      latencies.push(ms); if (latencies.length > 200) latencies.shift();
+      const res = await fetch(`/api/demo/${name}`, { headers: { "X-Client-Id": id }, signal: AbortSignal.timeout(8000) });
+      const received = localNow();
+      latencies.push((received - sent) * 1000); if (latencies.length > 200) latencies.shift();
       noteInstance(res);
+      if (res.headers.get("X-Demo-Guard")) {
+        stopSteady();
+        setStatus(`This public demo has its own hourly limit, and it's used up. Try again in ${Math.ceil(res.headers.get("Retry-After") / 60)} min.`, "guard");
+        return null;
+      }
+      if (!res.ok && res.status !== 429) throw new Error(`HTTP ${res.status}`);
       const body = await res.json();
-      if (res.headers.get("X-RateLimit-Degraded")) setStatus("Redis is unreachable, so requests are being let through (fail-open)", true);
-      const allowed = res.status === 200;
-      const t = body.server_time ?? serverNow();
+      if (id !== clientId) return null; // sent before a reset
+      if (body.degraded) {
+        setHealth(false);
+        setStatus("Redis is unreachable, so requests are let through unchecked (fail-open)", "redis");
+        lane.events.push({ t: serverNow(), unchecked: true, born: performance.now() });
+        return null;
+      }
+      syncClock(sent, received, body.server_time);
+      if (trouble && sent > troubleSince) { setHealth(true); setStatus("Back to normal"); }
+      const t = body.server_time, allowed = res.status === 200;
       lane.events.push({ t, allowed, born: performance.now() });
       if (allowed) {
         lane.ok++;
-        lane.allowedTimes.push(t);
-        // Peak = allowed requests in the trailing window ending now, on the server's clock.
-        while (lane.allowedTimes.length && lane.allowedTimes[0] <= t - windowSec) lane.allowedTimes.shift();
-        lane.peak = Math.max(lane.peak, lane.allowedTimes.length);
+        // Peak = most allowed requests in any one window, on the server's clock. Replies
+        // can come back out of order, so sort before counting.
+        lane.allowedTimes = [...lane.allowedTimes, t].sort((a, b) => a - b).filter((x) => x > t - 2 * windowSec);
+        const times = lane.allowedTimes;
+        for (let from = 0, to = 0; to < times.length; to++) {
+          while (times[from] <= times[to] - windowSec) from++;
+          lane.peak = Math.max(lane.peak, to - from + 1);
+        }
       } else lane.bad++;
-      if (typeof body.remaining === "number") lane.remaining = body.remaining;
+      lane.remaining = body.remaining;
       render(lane);
+      return { t, allowed };
     } catch {
-      setStatus("Network error. Is the server running?", true);
+      setStatus("The server isn't answering", "server");
+      return null;
     }
   }
+
+  // Over the limit is a broken promise for the exact algorithms, and part of the deal for the others.
+  const EXTRAS_EXPECTED = new Set(["token_bucket", "sliding_window_counter"]);
+  const grade = (lane) => (lane.peak <= limit ? "" : EXTRAS_EXPECTED.has(lane.name) ? "warn" : "bad");
 
   function render(lane) {
     const q = (k) => lane.el.querySelector(`[data-k="${k}"]`);
     q("ok").textContent = lane.ok; q("bad").textContent = lane.bad; q("rem").textContent = lane.remaining;
-    const over = lane.peak > limit;
-    const peak = q("peak"); peak.textContent = lane.peak; peak.className = "v" + (over ? " bad" : "");
-    q("peak-box").classList.toggle("over", over);
+    const peak = q("peak"); peak.textContent = lane.peak; peak.className = "v " + grade(lane);
+    q("peak-box").classList.toggle("over", grade(lane) === "bad");
     lane.el.querySelectorAll(".meter i").forEach((i, idx) => i.classList.toggle("on", idx < lane.remaining));
     const sorted = [...latencies].sort((a, b) => a - b);
     if (sorted.length) $("#latency").textContent = `${Math.round(sorted[sorted.length >> 1])} ms`;
   }
 
-  const fire = (n) => { for (let i = 0; i < n; i++) for (const name of lanes.keys()) hit(name); };
+  const fire = (n) => Promise.all(Array.from({ length: n }, () => [...lanes.keys()].map(async (name) => ({ name, ...(await hit(name)) }))).flat());
 
   function draw(frameTime) {
     const now = serverNow();
@@ -504,9 +601,9 @@
         // With reduced motion they appear at full height and only fade in.
         const len = still ? full : full * grow(age);
         g.globalAlpha = still ? Math.min(1, age / 0.15) * 0.9 : 0.9;
-        g.fillStyle = e.allowed ? ok : bad;
+        g.fillStyle = e.unchecked ? muted : e.allowed ? ok : bad;
         const px = x(e.t);
-        if (e.allowed) g.fillRect(px - 1, mid - 2 - len, 2, len);
+        if (e.allowed || e.unchecked) g.fillRect(px - 1, mid - 2 - len, 2, len);
         else g.fillRect(px - 1, mid + 2, 2, len);
       }
       g.globalAlpha = 1;
@@ -514,39 +611,125 @@
     requestAnimationFrame(draw);
   }
 
-  document.querySelectorAll("[data-burst]").forEach((b) => b.addEventListener("click", () => fire(+b.dataset.burst)));
+  document.querySelectorAll("[data-burst]").forEach((b) => b.addEventListener("click", () => { if (!attack) fire(+b.dataset.burst); }));
 
-  $("#boundary").addEventListener("click", () => {
-    // Full burst shortly before a window boundary, another just after it.
-    // Fixed window lets both through: 2x the limit in under 2 seconds.
-    // The lead time covers browser connection queueing (~6 per host) and network
-    // latency, so the whole first burst reaches the server before the boundary.
-    const LEAD = 1.5, LAG = 0.2;
-    const btn = $("#boundary"); btn.disabled = true;
-    let boundary = Math.ceil(serverNow() / windowSec) * windowSec;
-    if (boundary - serverNow() < LEAD + 1) boundary += windowSec;
-    const at = (t, fn) => setTimeout(fn, Math.max(0, (t - serverNow()) * 1000));
-    const tick = setInterval(() => {
-      const left = boundary - LEAD - serverNow();
-      if (left > 0) setStatus(`First burst in ${left.toFixed(1)}s`);
-    }, 100);
-    at(boundary - LEAD, () => { clearInterval(tick); setStatus("Burst 1, before the boundary"); fire(limit); });
-    at(boundary + LAG, () => {
-      setStatus("Burst 2, after the boundary. Compare each lane's peak.");
-      fire(limit); btn.disabled = false;
-    });
-  });
+  // ---------- Boundary attack ----------
+  // A full burst shortly before a window boundary, another just after it: fixed window
+  // lets both through. The first burst must reach the server before the boundary, so how
+  // early it leaves depends on how slow the connection is.
+  let attack = null; // the running one; Reset and a second click cancel by replacing it
+  let slowdown = 1;  // grows when a burst arrived too late
 
-  $("#reset").addEventListener("click", () => {
-    clientId = newId();
-    for (const lane of lanes.values()) {
-      Object.assign(lane, { events: [], allowedTimes: [], ok: 0, bad: 0, peak: 0, remaining: limit });
-      render(lane);
+  function setAttack(value) {
+    attack = value;
+    for (const b of document.querySelectorAll(".toolbar button:not(#reset)")) b.setAttribute("aria-disabled", !!value);
+  }
+
+  async function runAttack() {
+    const me = {};
+    const cancelled = () => attack !== me;
+    stopSteady();
+    startFresh();
+    setAttack(me);
+    announce("Attack started. The result follows in up to 20 seconds.");
+    setStatus("Measuring the connection…");
+    try {
+      await resync();
+      // Browsers may send only 6 requests at a time: 4 lanes × limit need several rounds.
+      const rounds = Math.ceil((lanes.size * limit) / 6);
+      const lead = Math.min(windowSec * 0.6, (0.5 + 1.5 * rounds * clock.rtt) * slowdown);
+      const earliest = serverNow() + lead + 0.5;
+      const boundary = Math.ceil(earliest / windowSec) * windowSec;
+      while (!cancelled() && serverNow() < boundary - lead) {
+        setStatus(`First burst in ${Math.max(0, boundary - lead - serverNow()).toFixed(1)} s, just before the window ends`);
+        await sleep(Math.min(0.1, boundary - lead - serverNow()));
+      }
+      if (cancelled()) return;
+      setStatus(`Burst 1: ${limit} requests to each, before the boundary`);
+      const first = fire(limit);
+      await sleep(boundary + 0.2 - serverNow());
+      const before = await first;
+      if (cancelled()) return;
+      setStatus(`Burst 2: ${limit} more, after the boundary`);
+      const after = await fire(limit);
+      if (cancelled()) return;
+      showResult(before, after, boundary);
+    } catch {
+      if (!cancelled()) setStatus("The server isn't answering", "server");
+    } finally {
+      if (!cancelled()) setAttack(null);
     }
+  }
+
+  function showResult(before, after, boundary) {
+    const all = [...before, ...after];
+    if (all.some((r) => r.t === undefined)) {
+      if (!trouble) setStatus("Some requests got no answer, so there is no result. Try again.", "incomplete");
+      return;
+    }
+    if (before.some((r) => r.t >= boundary) || after.some((r) => r.t < boundary)) {
+      slowdown = Math.min(4, slowdown * 1.6);
+      setStatus("Your connection was too slow for the first burst to arrive in time. Try again: it will start earlier.", "slow");
+      return;
+    }
+    const peak = (name) => lanes.get(name).peak;
+    const why = {
+      fixed_window: (n) => n > limit
+        ? `Broke the limit: ${n} in under ${windowSec} s. Its counter went back to zero between the two bursts.`
+        : "Held this time.",
+      sliding_log: () => "Held. It remembers the time of every request, so there is no edge to exploit.",
+      sliding_window_counter: (n) => n > limit
+        ? "Almost held. It estimates from two counters, so it can be off by one or two."
+        : "Held, with only two counters per client.",
+      token_bucket: (n) => n > limit
+        ? `${n - limit} extra, by design: it refills one token every ${+(windowSec / limit).toFixed(2)} s, so it limits the average.`
+        : "Held. It limits the average rate.",
+    };
+    $("#result-title").textContent = peak("fixed_window") > limit
+      ? `Fixed window let ${peak("fixed_window")} requests through. The limit is ${limit}.`
+      : "Result";
+    $("#result-note").textContent = `Most requests allowed in any ${windowSec} seconds. The dashed line is the limit.`;
+    $("#result-list").replaceChildren(...[...lanes.values()].map((lane) => {
+      const li = document.createElement("li");
+      li.className = { bad: "over", warn: "expected" }[grade(lane)] ?? "";
+      const add = (cls, text) => { const e = document.createElement("span"); e.className = cls; e.textContent = text; li.append(e); return e; };
+      add("name", lane.title);
+      const track = add("track", ""); track.setAttribute("aria-hidden", "true");
+      const bar = document.createElement("i"); bar.style.width = `${Math.min(100, (lane.peak / limit) * 50)}%`; track.append(bar);
+      add("n", lane.peak);
+      add("why small", why[lane.name]?.(lane.peak) ?? "");
+      return li;
+    }));
+    $("#result").hidden = false;
+    setStatus("Done: see the result below");
+    announce([...lanes.values()].map((l) => `${l.title}: ${l.peak} allowed.`).join(" ") + ` The limit is ${limit}.`);
+    $("#result").scrollIntoView({ block: "nearest", behavior: reducedMotion.matches ? "auto" : "smooth" });
+  }
+
+  function startFresh() {
+    clientId = newId();
+    $("#result").hidden = true;
+    for (const lane of lanes.values()) { Object.assign(lane, emptyLane()); render(lane); }
+  }
+
+  $("#boundary").addEventListener("click", () => { if (!attack) runAttack(); });
+  $("#reset").addEventListener("click", () => {
+    setAttack(null); // cancels a running one
+    stopSteady();
+    startFresh();
     setStatus("Fresh start: new client id, empty buckets");
   });
 
-  init().catch(() => setStatus("Couldn't reach the API.", true));
+  function start() {
+    $("#origin").textContent = location.origin;
+    placeThumb(segButtons[0], false);
+    init().catch(() => {
+      setStatus("Couldn't reach the server", "server");
+      $("#retry").hidden = false; $("#retry").disabled = false;
+    });
+  }
+  $("#retry").addEventListener("click", start);
+  start();
 })();
 </script>
 </body>

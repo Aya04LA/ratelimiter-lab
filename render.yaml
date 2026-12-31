@@ -5,13 +5,17 @@ services:
     name: ratelimiter-lab
     runtime: docker
     plan: free
-    healthCheckPath: /health
+    healthCheckPath: /health/live # not /health: a Redis outage must not stop the app
     envVars:
       - key: REDIS_URL
         fromService:
           type: keyvalue
           name: ratelimiter-redis
           property: connectionString
+      - key: FORWARDED_ALLOW_IPS
+        value: "*"
+      - key: GUARD_TOTAL
+        value: "10000"
       - key: DEFAULT_LIMIT
         value: "10"
       - key: DEFAULT_WINDOW

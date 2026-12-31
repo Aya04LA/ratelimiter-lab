@@ -117,7 +117,9 @@ async def test_token_bucket_never_exceeds_capacity(backend, clock):
 # --- Validation and housekeeping ----------------------------------------------
 
 
-@pytest.mark.parametrize("limit,window", [(0, 10), (5, 0), (5, -1)])
+@pytest.mark.parametrize(
+    "limit,window", [(0, 10), (5, 0), (5, -1), (5, 0.01), (5, float("nan")), (5, float("inf"))]
+)
 def test_rule_rejects_invalid_values(limit, window):
     with pytest.raises(ValueError):
         Rule(limit, window)

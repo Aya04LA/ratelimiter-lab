@@ -6,6 +6,10 @@ refill rates) and hands the atomic read-check-write to the backend.
 Keys wrap the client id in a Redis Cluster hash tag `{...}` so that every key
 belonging to one client lands on the same shard. The sliding window counter
 touches two keys in one script, which Cluster only allows within a single slot.
+
+App servers' clocks differ a little, and requests overtake each other on the way to
+Redis, so `now` can be older than what is already stored. No algorithm may hand out
+extra requests because of it: the backends never move a stored time backwards.
 """
 
 import math
@@ -19,12 +23,21 @@ from .backends import Backend
 from .models import Decision, Rule
 
 
+def hash_tag(key: str) -> str:
+    """`{key}`, escaped so that a brace inside the key can't end the tag early."""
+    if not key:
+        raise ValueError("key must not be empty")
+    return "{" + key.replace("%", "%25").replace("}", "%7D") + "}"
+
+
 class Algorithm(ABC):
     name: ClassVar[str]
     title: ClassVar[str]
     description: ClassVar[str]
 
-    def __init__(self, backend: Backend, rule: Rule, clock: Callable[[], float] = time.time) -> None:
+    def __init__(
+        self, backend: Backend, rule: Rule, clock: Callable[[], float] = time.time
+    ) -> None:
         self.backend = backend
         self.rule = rule
         self.clock = clock
@@ -45,11 +58,11 @@ class FixedWindow(Algorithm):
     async def hit(self, key: str) -> Decision:
         now = self.clock()
         limit, window = self.rule.limit, self.rule.window
-        start = math.floor(now / window) * window
+        index = math.floor(now / window)
         allowed, count = await self.backend.fixed_window(
-            f"rl:fw:{{{key}}}:{round(start * 1000)}", limit, window
+            f"rl:fw:{hash_tag(key)}:{index}", limit, window
         )
-        reset = start + window - now
+        reset = (index + 1) * window - now
         return Decision(allowed, limit, max(0, limit - count), reset, 0.0 if allowed else reset)
 
 
@@ -66,7 +79,7 @@ class SlidingLog(Algorithm):
         limit, window = self.rule.limit, self.rule.window
         member = f"{now!r}:{uuid.uuid4().hex[:8]}"
         allowed, count, oldest, newest = await self.backend.sliding_log(
-            f"rl:log:{{{key}}}", limit, window, now, member
+            f"rl:log:{hash_tag(key)}", limit, window, now, member
         )
         reset = newest + window - now if newest is not None else 0.0
         retry = 0.0 if allowed or oldest is None else oldest + window - now
@@ -84,12 +97,12 @@ class SlidingWindowCounter(Algorithm):
     async def hit(self, key: str) -> Decision:
         now = self.clock()
         limit, window = self.rule.limit, self.rule.window
-        start = math.floor(now / window) * window
-        elapsed = now - start
+        index = math.floor(now / window)
+        elapsed = now - index * window
         weight = (window - elapsed) / window
         allowed, prev, curr = await self.backend.sliding_window_counter(
-            f"rl:swc:{{{key}}}:{round(start * 1000)}",
-            f"rl:swc:{{{key}}}:{round((start - window) * 1000)}",
+            f"rl:swc:{hash_tag(key)}:{index}",
+            f"rl:swc:{hash_tag(key)}:{index - 1}",
             limit,
             weight,
             2 * window,
@@ -130,11 +143,12 @@ class TokenBucket(Algorithm):
         now = self.clock()
         capacity = self.rule.limit
         rate = capacity / self.rule.window
-        allowed, tokens = await self.backend.token_bucket(
-            f"rl:tb:{{{key}}}", capacity, rate, now, capacity / rate + 1
+        allowed, tokens, ts = await self.backend.token_bucket(
+            f"rl:tb:{hash_tag(key)}", capacity, rate, now, capacity / rate + 1
         )
-        reset = (capacity - tokens) / rate
-        retry = 0.0 if allowed else (1 - tokens) / rate
+        ahead = ts - now  # above 0 when another instance's clock is ahead of ours
+        reset = ahead + (capacity - tokens) / rate
+        retry = 0.0 if allowed else ahead + (1 - tokens) / rate
         return Decision(allowed, capacity, math.floor(tokens), reset, retry)
 
 

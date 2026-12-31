@@ -2,8 +2,10 @@ name: CI
 
 on:
   push:
-    branches: [main]
   pull_request:
+
+permissions:
+  contents: read
 
 jobs:
   test:
@@ -15,20 +17,25 @@ jobs:
         options: >-
           --health-cmd "redis-cli ping" --health-interval 2s --health-retries 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.13"
           cache: pip
       - run: pip install -r requirements-dev.txt
+      - run: ruff check . && ruff format --check .
       # Runs the Redis half of the suite against a real Redis server, not fakeredis.
       - run: pytest -v
         env:
           REDIS_TEST_URL: redis://localhost:6379/0
 
-  docker:
+  stack:
     runs-on: ubuntu-latest
-    needs: test
     steps:
-      - uses: actions/checkout@v4
-      - run: docker build -t ratelimiter-lab .
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Start 3 instances, nginx and Redis
+        run: docker compose up --build --detach --wait --wait-timeout 120
+      - name: Check the limits across instances
+        run: python3 deploy/smoke.py http://localhost:8080
+      - if: failure()
+        run: docker compose logs --tail 50

@@ -5,8 +5,8 @@ app instances can't race between "read the counter" and "write the counter".
 One script call is also one network round trip per request.
 
 Numbers cross the Python/Lua boundary as strings formatted with %.17g (Python
-sends repr()), which round-trips doubles exactly. That keeps the arithmetic
-here bit-identical to MemoryBackend.
+sends repr()), which round-trips doubles exactly, so MemoryBackend computes the
+same values.
 """
 
 import math
@@ -44,11 +44,13 @@ SLIDING_LOG = """
 local limit = tonumber(ARGV[1])
 local window = tonumber(ARGV[2])
 local now = tonumber(ARGV[3])
+local last = redis.call('ZRANGE', KEYS[1], -1, -1, 'WITHSCORES')
+if last[2] then now = math.max(now, tonumber(last[2])) end
 redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', string.format('%.17g', now - window))
 local count = redis.call('ZCARD', KEYS[1])
 local allowed = 0
 if count < limit then
-  redis.call('ZADD', KEYS[1], ARGV[3], ARGV[4])
+  redis.call('ZADD', KEYS[1], string.format('%.17g', now), ARGV[4])
   count = count + 1
   allowed = 1
 end
@@ -69,16 +71,18 @@ if tokens == nil or ts == nil then
   tokens = capacity
   ts = now
 end
-tokens = math.min(capacity, tokens + math.max(0, now - ts) * rate)
+now = math.max(now, ts) -- storing an older time would refill the same interval twice
+tokens = math.min(capacity, tokens + (now - ts) * rate)
 local allowed = 0
 if tokens >= 1 then
   tokens = tokens - 1
   allowed = 1
 end
 local t = string.format('%.17g', tokens)
-redis.call('HSET', KEYS[1], 'tokens', t, 'ts', ARGV[3])
+local at = string.format('%.17g', now)
+redis.call('HSET', KEYS[1], 'tokens', t, 'ts', at)
 redis.call('PEXPIRE', KEYS[1], ARGV[4])
-return {allowed, t}
+return {allowed, t, at}
 """
 
 
@@ -98,15 +102,19 @@ class RedisBackend:
 
     @classmethod
     def from_url(cls, url: str) -> "RedisBackend":
-        client = redis.from_url(
+        pool = redis.BlockingConnectionPool.from_url(
             url,
             decode_responses=True,
+            # Under a burst, wait for a free connection. The default pool raises instead
+            # once it is empty, which would look like an outage and fail open.
+            max_connections=50,
+            timeout=0.5,
             # Fail fast: a rate limiter that hangs is worse than one that's down.
             socket_timeout=0.5,
             socket_connect_timeout=0.5,
             health_check_interval=30,
         )
-        return cls(client)
+        return cls(redis.Redis.from_pool(pool))
 
     async def _run(self, script, keys: list[str], args: list) -> list:
         try:
@@ -141,11 +149,11 @@ class RedisBackend:
 
     async def token_bucket(
         self, key: str, capacity: int, rate: float, now: float, ttl: float
-    ) -> tuple[bool, float]:
-        allowed, tokens = await self._run(
+    ) -> tuple[bool, float, float]:
+        allowed, tokens, ts = await self._run(
             self._bucket, [key], [capacity, repr(rate), repr(now), _ms(ttl)]
         )
-        return bool(allowed), float(tokens)
+        return bool(allowed), float(tokens), float(ts)
 
     async def ping(self) -> bool:
         try:

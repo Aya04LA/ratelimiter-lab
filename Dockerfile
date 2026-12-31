@@ -13,5 +13,6 @@ RUN useradd --create-home appuser
 USER appuser
 
 EXPOSE 8000
-# --proxy-headers makes request.client.host the real client IP behind a load balancer.
-CMD ["sh", "-c", "uvicorn app.main:app --host 0.0.0.0 --port ${PORT} --proxy-headers --forwarded-allow-ips='*'"]
+# Behind a load balancer, set FORWARDED_ALLOW_IPS to its address so that uvicorn takes the
+# client's address from X-Forwarded-For. By default nobody is trusted to send that header.
+CMD ["sh", "-c", "exec uvicorn app.main:app --host 0.0.0.0 --port ${PORT}"]

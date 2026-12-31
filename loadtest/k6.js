@@ -1,10 +1,10 @@
 // Load test: ramps to 2,000 requests/second spread across 500 simulated clients.
 //
 //   k6 run loadtest/k6.js                                  (local compose stack)
-//   k6 run -e BASE_URL=https://your-app.onrender.com loadtest/k6.js
+//   k6 run -e BASE_URL=http://another-host:8080 loadtest/k6.js
 //
 // 429s are the limiter doing its job, so they count as successes here.
-// A "failure" means a 5xx or a timeout.
+// A "failure" means a 5xx or a timeout. Not for the public demo: it has a monthly quota.
 import http from "k6/http";
 import { check } from "k6";
 import { Counter } from "k6/metrics";

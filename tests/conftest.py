@@ -2,7 +2,6 @@ import os
 
 import fakeredis
 import pytest
-import redis.asyncio as redis
 
 from app.limiter import MemoryBackend, RedisBackend
 
@@ -37,10 +36,11 @@ async def backend(request, clock):
         return
     url = os.environ.get("REDIS_TEST_URL")
     if url:
-        client = redis.from_url(url, decode_responses=True)
-        await client.flushdb()
+        b = RedisBackend.from_url(url)
+        # Only this project's keys: the database may be someone's development one.
+        async for key in b._r.scan_iter("rl:*", count=1000):
+            await b._r.delete(key)
     else:
-        client = fakeredis.FakeAsyncRedis(decode_responses=True)
-    b = RedisBackend(client)
+        b = RedisBackend(fakeredis.FakeAsyncRedis(decode_responses=True))
     yield b
     await b.close()

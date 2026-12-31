@@ -1,0 +1,23 @@
+# The numbers in the README come from here. Runs by hand, or when the load test changes.
+name: Load test
+
+on:
+  workflow_dispatch:
+  push:
+    paths: ["loadtest/**", ".github/workflows/loadtest.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  k6:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - run: docker compose up --build --detach --wait --wait-timeout 120
+      - name: Machine
+        run: lscpu | grep -E "Model name|^CPU\(s\)"; free -h | grep Mem
+      - name: Run k6 on the same machine
+        run: docker run --rm --network host -v "$PWD/loadtest:/loadtest:ro" grafana/k6:1.3.0 run --summary-trend-stats "med,p(95),p(99),max" /loadtest/k6.js
+      - if: always()
+        run: docker compose logs --tail 20 lb app

@@ -1,9 +1,8 @@
 """In-process backend for local development and tests.
 
-Each method mirrors one Lua script in `redis_backend.py` line for line, so the two
-backends make identical decisions. The test suite runs every algorithm against
-both to prove it. Because asyncio is single-threaded and none of these methods
-await, each call is atomic without any locking.
+Each method mirrors one Lua script in `redis_backend.py`. The test suite runs every
+algorithm against both, and compares them on random traffic. Because asyncio is
+single-threaded and none of these methods await, each call is atomic without locking.
 
 State lives in one process, so this backend cannot be shared between app
 instances; use Redis for that.
@@ -71,6 +70,8 @@ class MemoryBackend:
         self, key: str, limit: int, window: float, now: float, member: str
     ) -> tuple[bool, int, float | None, float | None]:
         log: deque[float] = self._get(key) or deque()
+        if log:
+            now = max(now, log[-1])
         cutoff = now - window
         while log and log[0] <= cutoff:
             log.popleft()
@@ -82,15 +83,16 @@ class MemoryBackend:
 
     async def token_bucket(
         self, key: str, capacity: int, rate: float, now: float, ttl: float
-    ) -> tuple[bool, float]:
+    ) -> tuple[bool, float, float]:
         state = self._get(key)
         tokens, ts = state if state else (float(capacity), now)
-        tokens = min(float(capacity), tokens + max(0.0, now - ts) * rate)
+        now = max(now, ts)  # storing an older time would refill the same interval twice
+        tokens = min(float(capacity), tokens + (now - ts) * rate)
         allowed = tokens >= 1
         if allowed:
             tokens -= 1
         self._set(key, (tokens, now), ttl)
-        return allowed, tokens
+        return allowed, tokens, now
 
     async def ping(self) -> bool:
         return True
